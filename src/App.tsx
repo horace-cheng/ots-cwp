@@ -128,10 +128,12 @@ const Explore = ({ onPostClick }: { onPostClick: (id: string) => void }) => {
   const [langFilter, setLangFilter] = useState('all');
   const [posts, setPosts] = useState<Post[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     const fetchPosts = async () => {
       setIsLoading(true);
+      setError(null);
       const postPath = 'posts';
       try {
         let q = query(collection(db, postPath), orderBy('createdAt', 'desc'));
@@ -154,8 +156,11 @@ const Explore = ({ onPostClick }: { onPostClick: (id: string) => void }) => {
           });
         });
         setPosts(fetchedPosts);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, postPath);
+      } catch (err: any) {
+        console.error(err);
+        setError('無法載入作品，請檢查網路或索引設定。');
+        // Log but don't re-throw to stay alive
+        try { handleFirestoreError(err, OperationType.LIST, postPath); } catch {}
       } finally {
         setIsLoading(false);
       }
@@ -211,7 +216,12 @@ const Explore = ({ onPostClick }: { onPostClick: (id: string) => void }) => {
           <h2 className="text-lg flex items-center gap-2 mb-4">
             <Clock className="w-5 h-5 text-brand-ink/40" /> {langFilter === 'all' ? '最新創作' : `${langFilter}作品`}
           </h2>
-          {isLoading ? (
+          {error ? (
+            <div className="bg-red-50 p-8 rounded-2xl border border-red-100 text-center">
+              <p className="text-red-600 font-medium mb-2">{error}</p>
+              <button onClick={() => window.location.reload()} className="text-sm text-red-500 underline">點此重試</button>
+            </div>
+          ) : isLoading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {[1, 2, 3].map((i) => (
                 <div key={i} className="h-64 bg-white border border-brand-ink/5 rounded-2xl animate-pulse" />

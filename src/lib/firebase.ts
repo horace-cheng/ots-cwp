@@ -71,7 +71,7 @@ async function testConnection() {
     }
   }
 }
-testConnection();
+testConnection().catch(err => console.error("Initial connection test failed:", err));
 
 export const signInWithGoogle = async () => {
   try {
