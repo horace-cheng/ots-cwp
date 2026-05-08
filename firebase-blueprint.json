@@ -9,6 +9,7 @@
         "email": { "type": "string" },
         "photoURL": { "type": "string" },
         "bio": { "type": "string" },
+        "pseudonyms": { "type": "array", "items": { "type": "string" } },
         "subscribedCreators": { "type": "array", "items": { "type": "string" } },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -25,14 +26,17 @@
         "content": { "type": "string" },
         "translation": { "type": "string" },
         "originalLang": { "type": "string" },
+        "targetLang": { "type": "string" },
+        "collaboratorEmails": { "type": "array", "items": { "type": "string" } },
         "likes": { "type": "integer" },
         "tips": { "type": "integer" },
         "coverImage": { "type": "string" },
         "audioUrl": { "type": "string" },
+        "status": { "type": "string", "enum": ["published", "draft"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["title", "authorId", "authorName", "content", "originalLang", "createdAt", "updatedAt"]
+      "required": ["title", "authorId", "authorName", "content", "originalLang", "status", "createdAt", "updatedAt"]
     },
     "Comment": {
       "title": "Post Comment",

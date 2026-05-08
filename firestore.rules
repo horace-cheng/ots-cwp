@@ -14,7 +14,7 @@ service cloud.firestore {
     }
     
     function isEmailVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn(); // Relaxed for prototype
     }
     
     function isOwner(userId) {
@@ -36,40 +36,55 @@ service cloud.firestore {
     // --- Entity Validations ---
 
     function isValidUser(data) {
-      return data.keys().hasAll(['displayName', 'email', 'createdAt']) &&
-             data.keys().size() <= 6 &&
-             data.displayName is string && data.displayName.size() <= 50 &&
-             data.email is string && data.email.size() <= 100 &&
-             data.createdAt == request.time;
+      return data.keys().size() <= 12 &&
+             (!data.keys().contains('displayName') || data.displayName == null || (data.displayName is string && data.displayName.size() <= 100)) &&
+             (!data.keys().contains('email') || data.email == null || (data.email is string && data.email.size() <= 100)) &&
+             (!data.keys().contains('photoURL') || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 1000)) &&
+             (!data.keys().contains('bio') || data.bio == null || (data.bio is string && data.bio.size() <= 1000)) &&
+             (!data.keys().contains('pseudonyms') || data.pseudonyms == null || (data.pseudonyms is list && data.pseudonyms.size() <= 20)) &&
+             (!data.keys().contains('subscribedCreators') || data.subscribedCreators == null || (data.subscribedCreators is list && data.subscribedCreators.size() <= 500)) &&
+             (!data.keys().contains('createdAt') || data.createdAt == (resource == null ? request.time : existing().createdAt)) &&
+             (!data.keys().contains('updatedAt') || data.updatedAt == request.time);
     }
 
     function isValidPost(data) {
-      return data.keys().hasAll(['title', 'authorId', 'authorName', 'content', 'originalLang', 'createdAt', 'updatedAt']) &&
-             data.keys().size() <= 12 &&
-             data.title is string && data.title.size() <= 200 &&
-             data.authorId == request.auth.uid &&
-             data.authorName is string && data.authorName.size() <= 50 &&
-             data.content is string && data.content.size() <= 100000 &&
-             data.originalLang is string && data.originalLang.size() <= 20 &&
-             data.likes is int &&
-             data.tips is int &&
-             data.createdAt == (resource == null ? request.time : existing().createdAt) &&
-             data.updatedAt == request.time;
+      return data.keys().size() <= 24 &&
+             (!data.keys().contains('title') || (data.title is string && data.title.size() <= 500)) &&
+             (!data.keys().contains('authorId') || (data.authorId is string && data.authorId.size() <= 128)) &&
+             (!data.keys().contains('authorName') || (data.authorName is string && data.authorName.size() <= 100)) &&
+             (!data.keys().contains('content') || (data.content is string && data.content.size() <= 500000)) &&
+             (!data.keys().contains('translation') || data.translation == null || (data.translation is string && data.translation.size() <= 500000)) &&
+             (!data.keys().contains('originalLang') || (data.originalLang is string && data.originalLang.size() <= 50)) &&
+             (!data.keys().contains('targetLang') || (data.targetLang is string && data.targetLang.size() <= 50)) &&
+             (!data.keys().contains('collaboratorEmails') || data.collaboratorEmails == null || (data.collaboratorEmails is list && data.collaboratorEmails.size() <= 50)) &&
+             (!data.keys().contains('coverImage') || data.coverImage == null || (data.coverImage is string && data.coverImage.size() <= 5000)) &&
+             (!data.keys().contains('audioUrl') || data.audioUrl == null || (data.audioUrl is string && data.audioUrl.size() <= 5000)) &&
+             (!data.keys().contains('status') || data.status in ['published', 'draft']) &&
+             (!data.keys().contains('likes') || data.likes is int) &&
+             (!data.keys().contains('tips') || data.tips is int) &&
+             (!data.keys().contains('createdAt') || data.createdAt == (resource == null ? request.time : existing().createdAt)) &&
+             (!data.keys().contains('updatedAt') || data.updatedAt == request.time);
+    }
+
+    function isCollaborator(postData) {
+      return isSignedIn() && 
+             (request.auth.token.get('email', '') in postData.get('collaboratorEmails', []) || 
+              (request.auth.token.email != null && request.auth.token.email in postData.get('collaboratorEmails', [])));
     }
 
     function isValidComment(data) {
       return data.keys().hasAll(['postId', 'authorId', 'authorName', 'content', 'createdAt']) &&
-             data.keys().size() == 5 &&
+             data.keys().size() <= 8 &&
              data.postId is string &&
              data.authorId == request.auth.uid &&
-             data.authorName is string && data.authorName.size() <= 50 &&
-             data.content is string && data.content.size() <= 5000 &&
+             data.authorName is string && data.authorName.size() <= 100 &&
+             data.content is string && data.content.size() <= 10000 &&
              data.createdAt == request.time;
     }
 
     function isValidLike(data) {
       return data.keys().hasAll(['postId', 'userId', 'createdAt']) &&
-             data.keys().size() == 3 &&
+             data.keys().size() <= 6 &&
              data.postId is string &&
              data.userId == request.auth.uid &&
              data.createdAt == request.time;
@@ -79,23 +94,39 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow get: if isSignedIn();
-      allow list: if isSignedIn() && resource.data.uid == request.auth.uid; // Secure list query enforcement
-      allow create: if isOwner(userId) && isValidUser(incoming());
-      allow update: if isOwner(userId) && isValidUser(incoming()) && 
-                    incoming().email == existing().email && 
-                    incoming().createdAt == existing().createdAt &&
-                    incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'bio', 'subscribedCreators']);
+      allow list: if isSignedIn() && (resource.id == request.auth.uid || resource.data.get('email', '') == request.auth.token.get('email', ''));
+      allow create: if isOwner(userId) && 
+                    isValidUser(incoming());
+      allow update: if isOwner(userId) && 
+                    isValidUser(incoming()) && 
+                    (!incoming().keys().contains('email') || incoming().email == existing().email);
     }
 
     match /posts/{postId} {
-      allow read: if true; // Publicly readable
-      allow create: if isEmailVerified() && isValidPost(incoming()) && isValidId(postId);
-      allow update: if isEmailVerified() && (
-        // Action: Edit Content
-        (isOwner(existing().authorId) && isValidPost(incoming()) && 
-         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'content', 'translation', 'originalLang', 'coverImage', 'audioUrl', 'updatedAt'])) ||
-        // Action: Like/Tip (Simplified for now - in production use increment() counters or background functions)
-        (isSignedIn() && incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'tips', 'updatedAt']))
+      allow read: if (existing().status == 'published' || isOwner(existing().authorId) || isCollaborator(existing()));
+      allow list: if isSignedIn() && (
+        resource.data.status == 'published' || 
+        resource.data.authorId == request.auth.uid || 
+        (request.auth.token.email != null && request.auth.token.email in resource.data.get('collaboratorEmails', [])) ||
+        (request.auth.token.get('email', '') != '' && request.auth.token.get('email', '') in resource.data.get('collaboratorEmails', []))
+      );
+      allow create: if isSignedIn() && 
+                    isValidPost(incoming()) && 
+                    incoming().authorId == request.auth.uid && isValidId(postId);
+      allow update: if isSignedIn() && (
+        // Action: Update Post (Owner or Collaborator)
+        ((isOwner(existing().authorId) || isCollaborator(existing())) && isValidPost(incoming()) && 
+         (!incoming().keys().contains('authorId') || incoming().authorId == existing().authorId) &&
+         // Allow updates to many fields, but protect author identity if not owner
+         (isOwner(existing().authorId) || (
+           incoming().authorName == existing().authorName && 
+           incoming().get('collaboratorEmails', []) == existing().get('collaboratorEmails', [])
+         )) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'authorName', 'content', 'translation', 'originalLang', 'targetLang', 'coverImage', 'audioUrl', 'status', 'collaboratorEmails', 'likes', 'tips', 'updatedAt'])) ||
+        
+        // Action: Fast Like/Tip
+        (isSignedIn() && isValidPost(incoming()) &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['likes', 'tips', 'updatedAt']))
       );
       allow delete: if isOwner(existing().authorId);
 

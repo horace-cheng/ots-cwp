@@ -1,6 +1,17 @@
 import { GoogleGenAI, Modality } from "@google/genai";
 
-const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+let aiInstance: GoogleGenAI | null = null;
+
+const getAi = () => {
+  if (!aiInstance) {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      throw new Error("GEMINI_API_KEY is not defined in the environment.");
+    }
+    aiInstance = new GoogleGenAI({ apiKey });
+  }
+  return aiInstance;
+};
 
 export type TranslationStyle = 'literary' | 'plain' | 'literal';
 
@@ -10,6 +21,7 @@ export const translateText = async (
   targetLang: string, 
   style: TranslationStyle = 'literary'
 ) => {
+  const ai = getAi();
   const stylePrompts = {
     literary: "Keep the original's poetic essence and literary quality. Use elegant and descriptive phrasing.",
     plain: "Translate into clear, modern, and easily understandable language. Prioritize clarity over stylistic flourish.",
@@ -45,6 +57,7 @@ export const translateText = async (
 };
 
 export const suggestContinuation = async (text: string, lang: string) => {
+  const ai = getAi();
   const prompt = `
     Action: Suggest a continuation for this literary draft in ${lang}.
     Context:
@@ -67,6 +80,7 @@ export const suggestContinuation = async (text: string, lang: string) => {
 };
 
 export const generateSpeech = async (text: string, voice: 'Kore' | 'Puck' | 'Charon' | 'Fenrir' | 'Zephyr' = 'Kore') => {
+  const ai = getAi();
   try {
     const response = await ai.models.generateContent({
       model: "gemini-3.1-flash-tts-preview",
@@ -138,6 +152,7 @@ const addWavHeader = (base64Pcm: string, sampleRate: number) => {
 };
 
 export const generateCoverImage = async (content: string) => {
+  const ai = getAi();
   try {
     // Step 1: Generate a visual prompt from the content
     const promptGenResponse = await ai.models.generateContent({

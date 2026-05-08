@@ -23,25 +23,31 @@ import {
   Layout,
   ScanEye,
   X,
-  Image as ImageIcon
+  Image as ImageIcon,
+  Trash2
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { translateText, generateCoverImage } from './services/geminiService';
 import { db, auth, signInWithGoogle, logout, signUpWithEmail, loginWithEmail, handleFirestoreError, OperationType } from './lib/firebase';
+import { compressImage } from './lib/imageUtils';
 import { onAuthStateChanged, User as FirebaseUser, updateProfile } from 'firebase/auth';
-import { addDoc, collection, serverTimestamp, query, orderBy, getDocs, where, doc, getDoc } from 'firebase/firestore';
-type Page = 'explore' | 'write' | 'read' | 'subscriptions' | 'community' | 'profile';
+import { addDoc, collection, serverTimestamp, query, orderBy, getDocs, where, doc, getDoc, updateDoc, deleteDoc, setDoc, or } from 'firebase/firestore';
+type Page = 'explore' | 'write' | 'read' | 'subscriptions' | 'community' | 'profile' | 'manage';
 
 interface Post {
   id: string;
   title: string;
   author: string;
+  authorId?: string;
   excerpt: string;
   content?: string;
   translation?: string;
   originalLang: string;
+  targetLang: string;
+  collaboratorEmails?: string[];
   likes: number;
   tips: number;
+  status: 'published' | 'draft';
   audioUrl?: string;
   coverImage?: string;
 }
@@ -52,6 +58,7 @@ const Navbar = ({ activePage, setPage }: { activePage: Page, setPage: (p: Page) 
   const navItems = [
     { id: 'explore' as Page, label: '探索', icon: Compass },
     { id: 'write' as Page, label: '創作', icon: PenSquare },
+    { id: 'manage' as Page, label: '作品管理', icon: Layout },
     { id: 'subscriptions' as Page, label: '訂閱', icon: Heart },
     { id: 'community' as Page, label: '社群', icon: Users },
     { id: 'profile' as Page, label: '個人', icon: User },
@@ -100,10 +107,15 @@ const PostCard = ({ post, onClick }: PostCardProps) => {
       onClick={onClick}
       className="bg-white border border-brand-ink/5 p-6 rounded-2xl shadow-sm hover:shadow-md transition-all cursor-pointer group"
     >
+      {post.coverImage && (
+        <div className="mb-4 -mx-6 -mt-6 h-32 overflow-hidden rounded-t-2xl">
+          <img src={post.coverImage} alt={post.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500" />
+        </div>
+      )}
       <div className="flex justify-between items-start mb-3">
         <span className="text-xs font-medium px-2 py-1 bg-brand-ink/5 rounded-full flex items-center gap-1">
           <Languages className="w-3 h-3" />
-          原文：{post.originalLang}
+          {post.originalLang} {post.targetLang && post.targetLang !== post.originalLang ? `→ ${post.targetLang}` : ''}
         </span>
         <div className="flex items-center gap-3 text-xs text-brand-ink/40">
           <span className="flex items-center gap-1"><TrendingUp className="w-3 h-3" /> {post.likes}</span>
@@ -129,6 +141,7 @@ const Explore = ({ onPostClick }: { onPostClick: (id: string) => void }) => {
   const [posts, setPosts] = useState<Post[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [featuredPost, setFeaturedPost] = useState<Post | null>(null);
 
   useEffect(() => {
     const fetchPosts = async () => {
@@ -136,9 +149,18 @@ const Explore = ({ onPostClick }: { onPostClick: (id: string) => void }) => {
       setError(null);
       const postPath = 'posts';
       try {
-        let q = query(collection(db, postPath), orderBy('createdAt', 'desc'));
+        let q = query(
+          collection(db, postPath), 
+          where('status', '==', 'published'),
+          orderBy('createdAt', 'desc')
+        );
         if (langFilter !== 'all') {
-          q = query(collection(db, postPath), where('originalLang', '==', langFilter), orderBy('createdAt', 'desc'));
+          q = query(
+            collection(db, postPath), 
+            where('status', '==', 'published'),
+            where('originalLang', '==', langFilter), 
+            orderBy('createdAt', 'desc')
+          );
         }
         const querySnapshot = await getDocs(q);
         const fetchedPosts: Post[] = [];
@@ -150,16 +172,23 @@ const Explore = ({ onPostClick }: { onPostClick: (id: string) => void }) => {
             author: data.authorName,
             excerpt: data.content.substring(0, 150) + (data.content.length > 150 ? '...' : ''),
             originalLang: data.originalLang,
+            targetLang: data.targetLang || '中文',
             likes: data.likes || 0,
             tips: data.tips || 0,
+            status: data.status || 'published',
+            coverImage: data.coverImage,
             audioUrl: data.audioUrl
           });
         });
         setPosts(fetchedPosts);
+        if (fetchedPosts.length > 0) {
+          setFeaturedPost(fetchedPosts[0]);
+        } else {
+          setFeaturedPost(null);
+        }
       } catch (err: any) {
         console.error(err);
         setError('無法載入作品，請檢查網路或索引設定。');
-        // Log but don't re-throw to stay alive
         try { handleFirestoreError(err, OperationType.LIST, postPath); } catch {}
       } finally {
         setIsLoading(false);
@@ -196,20 +225,46 @@ const Explore = ({ onPostClick }: { onPostClick: (id: string) => void }) => {
           <h2 className="text-lg flex items-center gap-2 mb-4">
             <Sparkles className="w-5 h-5 text-brand-accent" /> 今日精選
           </h2>
-          <div className="bg-brand-ink text-brand-cream rounded-3xl p-8 md:p-12 relative overflow-hidden group cursor-pointer shadow-xl">
-             <div className="relative z-10 max-w-lg">
-                <span className="text-xs font-bold tracking-widest uppercase text-brand-accent mb-4 block">今日首選</span>
-                <h2 className="text-3xl md:text-5xl mb-6 leading-tight">落雨的下午：土地的氣味</h2>
-                <p className="text-brand-cream/80 font-serif italic mb-8">「天頂的雨，洗清土地的靈魂...」這是一場關於台語現代詩的實驗之旅。</p>
-                <button 
-                  onClick={() => onPostClick('featured')}
-                  className="px-8 py-3 bg-brand-cream text-brand-ink rounded-full font-bold hover:scale-105 transition-transform"
-                >
-                  開始閱讀
-                </button>
-             </div>
-             <div className="absolute top-0 right-0 w-1/2 h-full bg-linear-to-bl from-brand-accent/20 to-transparent pointer-events-none" />
-          </div>
+          {featuredPost ? (
+            <div 
+              onClick={() => onPostClick(featuredPost.id)}
+              className="bg-brand-ink text-brand-cream rounded-3xl p-8 md:p-12 relative overflow-hidden group cursor-pointer shadow-xl min-h-[300px] flex items-center"
+            >
+               {featuredPost.coverImage && (
+                 <div className="absolute top-0 right-0 w-full h-full opacity-30 group-hover:scale-105 transition-transform duration-1000">
+                   <img src={featuredPost.coverImage} className="w-full h-full object-cover" alt="" />
+                   <div className="absolute inset-0 bg-brand-ink/60" />
+                 </div>
+               )}
+               <div className="relative z-10 max-w-lg">
+                  <span className="text-xs font-bold tracking-widest uppercase text-brand-accent mb-4 block">今日首選 · {featuredPost.originalLang} {featuredPost.targetLang && featuredPost.targetLang !== featuredPost.originalLang ? `→ ${featuredPost.targetLang}` : ''}</span>
+                  <h2 className="text-3xl md:text-5xl mb-6 leading-tight">{featuredPost.title}</h2>
+                  <p className="text-brand-cream/80 font-serif italic mb-8 line-clamp-2 md:line-clamp-3">{featuredPost.excerpt}</p>
+                  <button 
+                    className="px-8 py-3 bg-brand-cream text-brand-ink rounded-full font-bold hover:scale-105 transition-transform"
+                  >
+                    開始閱讀
+                  </button>
+               </div>
+               {!featuredPost.coverImage && (
+                 <div className="absolute top-0 right-0 w-1/2 h-full bg-linear-to-bl from-brand-accent/20 to-transparent pointer-events-none" />
+               )}
+            </div>
+          ) : (
+            <div className="bg-brand-ink text-brand-cream rounded-3xl p-8 md:p-12 relative overflow-hidden group cursor-pointer shadow-xl">
+               <div className="relative z-10 max-w-lg">
+                  <span className="text-xs font-bold tracking-widest uppercase text-brand-accent mb-4 block">今日首選</span>
+                  <h2 className="text-3xl md:text-5xl mb-6 leading-tight font-serif italic">靜待靈感降臨</h2>
+                  <p className="text-brand-cream/80 font-serif italic mb-8">「天頂的雨，洗清土地的靈魂...」這是一場關於語言現代詩的實驗之旅。</p>
+                  <button 
+                    className="px-8 py-3 bg-brand-cream text-brand-ink rounded-full font-bold hover:scale-105 transition-transform"
+                  >
+                    開始閱讀
+                  </button>
+               </div>
+               <div className="absolute top-0 right-0 w-1/2 h-full bg-linear-to-bl from-brand-accent/20 to-transparent pointer-events-none" />
+            </div>
+          )}
         </div>
 
         <div className="md:col-span-2 lg:col-span-3 mt-8">
@@ -244,10 +299,11 @@ const Explore = ({ onPostClick }: { onPostClick: (id: string) => void }) => {
   );
 };
 
-const Writer = () => {
+const Writer = ({ editId, onFinished }: { editId?: string | null, onFinished?: () => void }) => {
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [lang, setLang] = useState('台語');
+  const [targetLang, setTargetLang] = useState('中文');
   const [isTranslating, setIsTranslating] = useState(false);
   const [isGeneratingImage, setIsGeneratingImage] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
@@ -256,12 +312,61 @@ const Writer = () => {
   const [coverImage, setCoverImage] = useState<string | null>(null);
   const [showPreview, setShowPreview] = useState(true);
 
+  const [authorName, setAuthorName] = useState(auth.currentUser?.displayName || '匿名作者');
+  const [authorId, setAuthorId] = useState(auth.currentUser?.uid || '');
+  const [collaboratorEmails, setCollaboratorEmails] = useState<string[]>([]);
+  const [newCollabEmail, setNewCollabEmail] = useState('');
+  const [pseudonyms, setPseudonyms] = useState<string[]>([]);
+  const [isPublished, setIsPublished] = useState(false);
+  const [showCollabs, setShowCollabs] = useState(false);
+
+  const isOwner = auth.currentUser?.uid === authorId;
+
+  useEffect(() => {
+    const fetchUserPseudonyms = async () => {
+      if (!auth.currentUser) return;
+      try {
+        const userDoc = await getDoc(doc(db, 'users', auth.currentUser.uid));
+        if (userDoc.exists()) {
+          setPseudonyms(userDoc.data().pseudonyms || []);
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    };
+    fetchUserPseudonyms();
+  }, []);
+
+  useEffect(() => {
+    if (editId) {
+      const fetchPost = async () => {
+        const docRef = doc(db, 'posts', editId);
+        const docSnap = await getDoc(docRef);
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          setTitle(data.title || '');
+          setContent(data.content || '');
+          setLang(data.originalLang || '台語');
+          setTargetLang(data.targetLang || '中文');
+          setTranslation(data.translation || '');
+          setCoverImage(data.coverImage || null);
+          setAudioUrl(data.audioUrl || null);
+          setAuthorName(data.authorName || (auth.currentUser?.displayName || '匿名作者'));
+          setAuthorId(data.authorId || '');
+          setCollaboratorEmails(data.collaboratorEmails || []);
+          setIsPublished(data.status === 'published');
+        }
+      };
+      fetchPost();
+    }
+  }, [editId]);
+
   const handleTranslate = async () => {
     if (!content) return;
     setIsTranslating(true);
     setShowPreview(true); // Auto-show preview when translating
     try {
-      const result = await translateText(content, lang, '中文', 'literary');
+      const result = await translateText(content, lang, targetLang, 'literary');
       setTranslation(result || '');
     } catch (error) {
       console.error(error);
@@ -336,7 +441,7 @@ const Writer = () => {
     }
   };
 
-  const handlePublish = async () => {
+  const handlePublish = async (status: 'published' | 'draft' = 'published') => {
     if (!auth.currentUser) {
       alert('請先登入後再發布作品。');
       return;
@@ -349,29 +454,100 @@ const Writer = () => {
     setIsPublishing(true);
     const postPath = 'posts';
     try {
-      await addDoc(collection(db, postPath), {
-        title,
-        content,
-        translation,
-        originalLang: lang,
-        authorId: auth.currentUser.uid,
-        authorName: auth.currentUser.displayName || '匿名作者',
-        coverImage,
-        audioUrl,
-        likes: 0,
-        tips: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp()
-      });
-      alert('作品發布成功！');
-      // Reset form
-      setTitle('');
-      setContent('');
-      setTranslation('');
-      setCoverImage(null);
-      setAudioUrl(null);
+      let finalTranslation = translation;
+      // Auto-translate if publishing and source !== target and no translation
+      if (status === 'published' && lang !== targetLang && !translation) {
+        try {
+          const result = await translateText(content, lang, targetLang, 'literary');
+          finalTranslation = result || '';
+        } catch (e) {
+          console.error("Auto translation failed", e);
+        }
+      }
+
+      let finalCoverImage = coverImage;
+      if (coverImage && (coverImage.startsWith('data:') || coverImage.startsWith('blob:'))) {
+        try {
+          finalCoverImage = await compressImage(coverImage, 800, 0.6);
+        } catch (e) {
+          console.error("Image compression failed", e);
+        }
+      }
+
+      let finalAudioUrl = audioUrl;
+      if (audioUrl && audioUrl.startsWith('blob:')) {
+        try {
+          const response = await fetch(audioUrl);
+          const blob = await response.blob();
+          
+          if (blob.size > 700000) { // Limit to ~700KB
+            throw new Error('音檔太大了（需小於 700KB），請縮短錄音時間或上傳更小的檔案。');
+          }
+
+          finalAudioUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(reader.result as string);
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+        } catch (e: any) {
+          setIsPublishing(false);
+          alert(e.message || '音檔處理失敗');
+          return;
+        }
+      }
+
+        const postData: any = {
+          title,
+          content,
+          translation: finalTranslation,
+          originalLang: lang,
+          targetLang: targetLang,
+          collaboratorEmails: collaboratorEmails,
+          authorId: authorId || auth.currentUser.uid,
+          authorName: authorName,
+          coverImage: finalCoverImage,
+          audioUrl: finalAudioUrl,
+          status,
+          updatedAt: serverTimestamp()
+        };
+
+        if (!editId) {
+          postData.likes = 0;
+          postData.tips = 0;
+          postData.createdAt = serverTimestamp();
+        } else {
+          // Avoid overwriting these on update if not needed (optional but safer)
+          // But my rules allow them if they haven't changed.
+        }
+
+      // Rough size estimation (Firestore documents max 1MB)
+      const sizeEstimate = JSON.stringify(postData).length;
+      if (sizeEstimate > 1000000) {
+        throw new Error('作品內容太大了（超過 1MB），請減少內容或使用較小的圖片/音檔。');
+      }
+
+      if (editId) {
+        await updateDoc(doc(db, postPath, editId), postData);
+      } else {
+        await addDoc(collection(db, postPath), postData);
+      }
+
+      alert(status === 'published' ? '作品發布成功！' : '草稿已儲存');
+      
+      if (onFinished) {
+        onFinished();
+      } else {
+        // Reset form if no callback
+        setTitle('');
+        setContent('');
+        setTranslation('');
+        setCoverImage(null);
+        setAudioUrl(null);
+      }
     } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, postPath);
+      const op = editId ? OperationType.UPDATE : OperationType.CREATE;
+      handleFirestoreError(error, op, editId ? `${postPath}/${editId}` : postPath);
     } finally {
       setIsPublishing(false);
     }
@@ -423,31 +599,82 @@ const Writer = () => {
           </div>
           <div className="flex gap-4">
             <button 
-              onClick={handlePublish}
+              onClick={() => handlePublish('draft')}
+              disabled={isPublishing}
+              className={`px-6 py-2 border border-brand-ink/10 rounded-xl font-bold hover:bg-brand-ink/5 transition-all ${isPublishing ? 'opacity-50 cursor-not-allowed' : ''}`}
+            >
+              儲存草稿
+            </button>
+            <button 
+              onClick={() => handlePublish('published')}
               disabled={isPublishing}
               className={`bg-brand-ink text-white px-6 py-2 rounded-xl font-bold shadow-lg hover:scale-105 active:scale-95 transition-all ${isPublishing ? 'opacity-50 cursor-not-allowed' : ''}`}
             >
-              {isPublishing ? '發布中...' : '發布作品'}
+              {isPublishing ? '處理中...' : (editId ? '更新作品' : '發布作品')}
             </button>
           </div>
        </div>
 
        <div className="flex flex-col md:flex-row md:items-center gap-4 px-6 py-3 bg-white rounded-2xl border border-brand-ink/5 mb-8 shrink-0 shadow-sm">
              <div className="flex items-center gap-4 flex-1">
-               <span className="text-xs font-bold text-brand-ink/40 uppercase tracking-widest">原始語言</span>
-               <select 
-                 value={lang}
-                 onChange={(e) => setLang(e.target.value)}
-                 className="bg-brand-ink/5 px-4 py-2 rounded-xl text-sm font-bold focus:outline-none focus:ring-2 focus:ring-brand-ink/10 cursor-pointer"
-               >
-                 <option>台語</option>
-                 <option>客語</option>
-                 <option>原民語</option>
-                 <option>中文</option>
-               </select>
+               <div className="flex flex-col gap-1">
+                 <span className="text-[10px] font-bold text-brand-ink/30 uppercase tracking-widest">發布身份</span>
+                 <select 
+                   value={authorName}
+                   onChange={(e) => setAuthorName(e.target.value)}
+                   disabled={isPublished}
+                   className={`bg-brand-ink/5 px-4 py-2 rounded-xl text-sm font-bold focus:outline-none focus:ring-2 focus:ring-brand-ink/10 cursor-pointer ${isPublished ? 'opacity-50 cursor-not-allowed' : ''}`}
+                 >
+                   <option value={auth.currentUser?.displayName || '匿名作者'}>{auth.currentUser?.displayName} (原名)</option>
+                   {pseudonyms.map(p => (
+                     <option key={p} value={p}>{p}</option>
+                   ))}
+                 </select>
+               </div>
+               <div className="flex items-center text-brand-ink/20">
+                 <ChevronRight className="w-4 h-4" />
+               </div>
+               <div className="flex flex-col gap-1">
+                 <span className="text-[10px] font-bold text-brand-ink/30 uppercase tracking-widest">原始語言</span>
+                 <select 
+                   value={lang}
+                   onChange={(e) => setLang(e.target.value)}
+                   className="bg-brand-ink/5 px-4 py-2 rounded-xl text-sm font-bold focus:outline-none focus:ring-2 focus:ring-brand-ink/10 cursor-pointer"
+                 >
+                   <option>台語</option>
+                   <option>客語</option>
+                   <option>原民語</option>
+                   <option>中文</option>
+                   <option>英文</option>
+                   <option>日文</option>
+                 </select>
+               </div>
+               <div className="flex items-center text-brand-ink/20">
+                 <ChevronRight className="w-4 h-4" />
+               </div>
+               <div className="flex flex-col gap-1">
+                 <span className="text-[10px] font-bold text-brand-ink/30 uppercase tracking-widest">翻譯目標</span>
+                 <select 
+                   value={targetLang}
+                   onChange={(e) => setTargetLang(e.target.value)}
+                   className="bg-brand-ink/5 px-4 py-2 rounded-xl text-sm font-bold focus:outline-none focus:ring-2 focus:ring-brand-ink/10 cursor-pointer"
+                 >
+                   <option>中文</option>
+                   <option>英文</option>
+                   <option>日文</option>
+                   <option>台語</option>
+                 </select>
+               </div>
              </div>
-
              <div className="flex items-center gap-3">
+                <button 
+                  onClick={() => setShowCollabs(!showCollabs)}
+                  className={`p-2 rounded-xl transition-all flex items-center gap-2 text-xs font-bold ${showCollabs ? 'bg-brand-accent text-white' : 'bg-brand-ink/5 text-brand-ink/60 hover:bg-brand-ink/10'}`}
+                  title="協作者"
+                >
+                  <Users className="w-4 h-4" />
+                  {collaboratorEmails.length > 0 && <span>{collaboratorEmails.length}</span>}
+                </button>
                 {audioUrl ? (
                   <div className="flex items-center gap-2 bg-brand-accent/10 p-2 rounded-xl border border-brand-accent/20">
                     <Volume2 className="w-4 h-4 text-brand-accent" />
@@ -478,6 +705,74 @@ const Writer = () => {
                 )}
              </div>
           </div>
+          
+          {showCollabs && (
+            <motion.div 
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              className="mb-8 p-6 bg-white rounded-2xl border border-brand-ink/5 shadow-inner overflow-hidden"
+            >
+               <div className="flex justify-between items-center mb-4">
+                 <h3 className="text-sm font-bold flex items-center gap-2"><Users className="w-4 h-4" /> 協作管理</h3>
+                 <button onClick={() => setShowCollabs(false)}><X className="w-4 h-4 text-brand-ink/20" /></button>
+               </div>
+               
+               {isOwner ? (
+                 <div className="space-y-4">
+                   <div className="flex gap-2">
+                      <input 
+                       type="email" 
+                       value={newCollabEmail}
+                       onChange={(e) => setNewCollabEmail(e.target.value)}
+                       placeholder="輸入協作者 Email..."
+                       className="flex-1 bg-brand-ink/5 border-none rounded-xl px-4 py-2 text-sm focus:ring-2 focus:ring-brand-accent/20"
+                      />
+                      <button 
+                       onClick={() => {
+                         if (!newCollabEmail.trim()) return;
+                         if (collaboratorEmails.includes(newCollabEmail.trim())) return;
+                         setCollaboratorEmails([...collaboratorEmails, newCollabEmail.trim()]);
+                         setNewCollabEmail('');
+                       }}
+                       className="bg-brand-ink text-white px-4 py-2 rounded-xl text-sm font-bold"
+                      >
+                        邀請
+                      </button>
+                   </div>
+                   <div className="flex flex-wrap gap-2">
+                     <div className="px-3 py-1 bg-brand-accent/10 border border-brand-accent/20 text-brand-accent rounded-full text-[10px] font-bold">
+                       擁有者 ({auth.currentUser?.email})
+                     </div>
+                     {collaboratorEmails.map(email => (
+                       <div key={email} className="px-3 py-1 bg-brand-ink/5 border border-brand-ink/10 text-brand-ink/60 rounded-full text-[10px] font-bold flex items-center gap-2 group">
+                         {email}
+                         <button 
+                           onClick={() => setCollaboratorEmails(collaboratorEmails.filter(e => e !== email))}
+                           className="text-red-500 opacity-0 group-hover:opacity-100 transition-opacity"
+                         >
+                           <X className="w-3 h-3" />
+                         </button>
+                       </div>
+                     ))}
+                   </div>
+                 </div>
+               ) : (
+                 <div>
+                   <p className="text-xs text-brand-ink/40 mb-2 italic">您正以協作者身份參與此創作</p>
+                   <div className="flex flex-wrap gap-2">
+                     <div className="px-3 py-1 bg-brand-accent/10 border border-brand-accent/20 text-brand-accent rounded-full text-[10px] font-bold">
+                       您 (協作者)
+                     </div>
+                     {collaboratorEmails.filter(e => e !== auth.currentUser?.email).map(email => (
+                       <div key={email} className="px-3 py-1 bg-brand-ink/5 border border-brand-ink/10 text-brand-ink/60 rounded-full text-[10px] font-bold">
+                         {email}
+                       </div>
+                     ))}
+                   </div>
+                 </div>
+               )}
+            </motion.div>
+          )}
 
        <div className="flex-1 min-h-0 bg-white rounded-3xl border border-brand-ink/5 overflow-hidden shadow-xl shadow-brand-ink/[0.02]">
           <div className={`grid h-full transition-all duration-500 ${showPreview ? 'md:grid-cols-2' : 'grid-cols-1'}`}>
@@ -534,7 +829,7 @@ const Writer = () => {
                   >
                     <div className="flex justify-between items-center px-8 py-4 border-b border-brand-ink/[0.03] shrink-0">
                       <h3 className="text-[10px] font-bold tracking-[0.2em] text-brand-ink/30 uppercase flex items-center gap-2">
-                        <ScanEye className="w-3 h-3" /> 同步預覽 (中文)
+                        <ScanEye className="w-3 h-3" /> 同步預覽 ({targetLang})
                       </h3>
                       <button 
                         onClick={() => setShowPreview(false)}
@@ -598,6 +893,7 @@ const Reader = ({ postId, onBack }: { postId: string | null, onBack: () => void 
             content: data.content,
             translation: data.translation,
             originalLang: data.originalLang,
+            targetLang: data.targetLang || '中文',
             likes: data.likes || 0,
             tips: data.tips || 0,
             audioUrl: data.audioUrl,
@@ -632,6 +928,36 @@ const Reader = ({ postId, onBack }: { postId: string | null, onBack: () => void 
     );
   }
 
+  const handleLike = async () => {
+    if (!post || !auth.currentUser) return;
+    try {
+      const postRef = doc(db, 'posts', post.id);
+      await updateDoc(postRef, {
+        likes: (post.likes || 0) + 1,
+        updatedAt: serverTimestamp()
+      });
+      setPost({ ...post, likes: (post.likes || 0) + 1 });
+    } catch (e) {
+      handleFirestoreError(e, OperationType.UPDATE, `posts/${post.id}`);
+    }
+  };
+
+  const handleTip = async (amount: number) => {
+    if (!post || !auth.currentUser) return;
+    try {
+      const postRef = doc(db, 'posts', post.id);
+      await updateDoc(postRef, {
+        tips: (post.tips || 0) + amount,
+        updatedAt: serverTimestamp()
+      });
+      setPost({ ...post, tips: (post.tips || 0) + amount });
+      setIsTipping(false);
+      alert(`感謝您的贊助！您成功贊助了 ${amount} 元。`);
+    } catch (e) {
+      handleFirestoreError(e, OperationType.UPDATE, `posts/${post.id}`);
+    }
+  };
+
   const paragraphs = post.content?.split('\n') || [];
   const transParagraphs = post.translation?.split('\n') || [];
 
@@ -653,11 +979,17 @@ const Reader = ({ postId, onBack }: { postId: string | null, onBack: () => void 
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 mb-12 pb-8 border-b border-brand-ink/10">
         <div className="flex-1">
           <h1 className="text-4xl md:text-5xl mb-4 leading-tight">{post.title}</h1>
-          <div className="flex items-center gap-6 text-sm">
+          <div className="flex flex-wrap items-center gap-6 text-sm">
             <div className="flex items-center gap-2">
               <span className="font-bold">{post.author}</span>
-              <span className="text-brand-ink/40">{post.originalLang} 創作</span>
+              <span className="text-brand-ink/40">{post.originalLang} 創作 {post.targetLang && post.targetLang !== post.originalLang ? `· 翻譯至 ${post.targetLang}` : ''}</span>
             </div>
+            {post.audioUrl && (
+              <div className="flex items-center gap-2 bg-brand-accent/5 px-3 py-1.5 rounded-full border border-brand-accent/10">
+                <Volume2 className="w-4 h-4 text-brand-accent" />
+                <audio src={post.audioUrl} controls className="h-6 w-32 md:w-48 appearance-none bg-transparent" />
+              </div>
+            )}
             <button className="text-brand-accent font-bold hover:underline">訂閱創作者</button>
           </div>
         </div>
@@ -709,8 +1041,11 @@ const Reader = ({ postId, onBack }: { postId: string | null, onBack: () => void 
             >
               💰 贊助創作者
             </button>
-            <button className="px-8 py-3 border border-brand-ink/10 rounded-full font-bold hover:bg-white transition-all flex items-center gap-2">
-              ❤️ 收藏
+            <button 
+              onClick={handleLike}
+              className="px-8 py-3 border border-brand-ink/10 rounded-full font-bold hover:bg-white transition-all flex items-center gap-2"
+            >
+              ❤️ 收藏 <span className="text-xs opacity-40">({post.likes})</span>
             </button>
           </div>
         </div>
@@ -744,7 +1079,6 @@ const Reader = ({ postId, onBack }: { postId: string | null, onBack: () => void 
         </div>
       </div>
 
-      {/* Tip Modal Mock */}
       <AnimatePresence>
         {isTipping && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -766,7 +1100,11 @@ const Reader = ({ postId, onBack }: { postId: string | null, onBack: () => void 
               
               <div className="grid grid-cols-3 gap-3 mb-8">
                 {[5, 10, 50].map((amount) => (
-                  <button key={amount} className="border border-brand-ink/10 py-4 rounded-2xl hover:bg-brand-ink hover:text-white transition-all font-bold">
+                  <button 
+                    key={amount} 
+                    onClick={() => handleTip(amount)}
+                    className="border border-brand-ink/10 py-4 rounded-2xl hover:bg-brand-ink hover:text-white transition-all font-bold"
+                  >
                     ${amount}
                   </button>
                 ))}
@@ -789,13 +1127,315 @@ const Reader = ({ postId, onBack }: { postId: string | null, onBack: () => void 
   );
 };
 
-const Profile = ({ user }: { user: FirebaseUser | null }) => {
+// --- ManageWorks Component ---
+
+const ManageWorks = ({ onEditPost, onReadPost }: { onEditPost: (id: string) => void, onReadPost: (id: string) => void }) => {
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [filter, setFilter] = useState<'all' | 'published' | 'draft'>('all');
+  const user = auth.currentUser;
+
+  const fetchPosts = async () => {
+    if (!user) return;
+    setLoading(true);
+    try {
+      // Fetch both authored and collaborated posts
+      const authoredQuery = query(
+        collection(db, 'posts'),
+        where('authorId', '==', user.uid)
+      );
+      
+      const collabsQuery = query(
+        collection(db, 'posts'),
+        where('collaboratorEmails', 'array-contains', user.email)
+      );
+
+      const [authoredSnap, collabsSnap] = await Promise.all([
+        getDocs(authoredQuery),
+        getDocs(collabsQuery)
+      ]);
+
+      const authored = authoredSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Post));
+      const collaborated = collabsSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Post));
+      
+      // Combine and deduplicate
+      const combined = [...authored];
+      collaborated.forEach(cp => {
+        if (!combined.some(p => p.id === cp.id)) combined.push(cp);
+      });
+
+      // Sort in memory to avoid index requirements
+      combined.sort((a, b) => {
+        const getTimestamp = (p: any) => p.updatedAt?.seconds || p.createdAt?.seconds || 0;
+        return getTimestamp(b) - getTimestamp(a);
+      });
+
+      setPosts(combined);
+    } catch (e: any) {
+      handleFirestoreError(e, OperationType.GET, 'posts');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchPosts();
+  }, [user]);
+
+  const handleDelete = async (id: string) => {
+    if (!window.confirm('確定要刪除這個作品嗎？此操作無法復原。')) return;
+    try {
+      await deleteDoc(doc(db, 'posts', id));
+      setPosts(posts.filter(p => p.id !== id));
+      alert('作品已刪除');
+    } catch (e: any) {
+      handleFirestoreError(e, OperationType.DELETE, `posts/${id}`);
+    }
+  };
+
+  const filteredPosts = posts.filter(p => {
+    if (filter === 'all') return true;
+    return p.status === filter;
+  });
+
+  const stats = {
+    total: posts.length,
+    published: posts.filter(p => p.status === 'published').length,
+    likes: posts.reduce((acc, p) => acc + (p.likes || 0), 0),
+    tips: posts.reduce((acc, p) => acc + (p.tips || 0), 0)
+  };
+
+  return (
+    <div className="max-w-6xl mx-auto px-4 py-12">
+      <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 mb-12">
+        <div>
+          <h1 className="text-4xl font-serif italic mb-2">作品管理中心</h1>
+          <p className="text-brand-ink/40">追蹤、編輯並優化您的文學足跡</p>
+        </div>
+        <div className="flex gap-2">
+          {['all', 'published', 'draft'].map((f) => (
+            <button
+              key={f}
+              onClick={() => setFilter(f as any)}
+              className={`px-4 py-2 rounded-full text-xs font-bold transition-all ${
+                filter === f 
+                  ? 'bg-brand-ink text-white' 
+                  : 'bg-brand-ink/5 text-brand-ink/40 hover:bg-brand-ink/10'
+              }`}
+            >
+              {f === 'all' ? '全部' : f === 'published' ? '已發布' : '草稿'}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Stats Cards */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-12">
+        {[
+          { label: '作品總數', value: stats.total, icon: Layout, color: 'text-blue-500' },
+          { label: '已發布', value: stats.published, icon: Globe2, color: 'text-green-500' },
+          { label: '收獲喜歡', value: stats.likes, icon: Heart, color: 'text-red-500' },
+          { label: '贊助收入', value: `$${stats.tips}`, icon: Sparkles, color: 'text-amber-500' }
+        ].map((stat, idx) => (
+          <div key={idx} className="bg-white p-6 rounded-3xl border border-brand-ink/5 shadow-sm">
+            <stat.icon className={`w-5 h-5 ${stat.color} mb-3`} />
+            <div className="text-2xl font-bold mb-1">{stat.value}</div>
+            <div className="text-xs font-bold text-brand-ink/40 uppercase tracking-wider">{stat.label}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Main List */}
+      <div className="bg-white rounded-[2rem] border border-brand-ink/5 shadow-sm overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-brand-ink/5">
+                <th className="px-8 py-5 text-xs font-bold text-brand-ink/40 uppercase tracking-wider">作品名稱</th>
+                <th className="px-8 py-5 text-xs font-bold text-brand-ink/40 uppercase tracking-wider">狀態</th>
+                <th className="px-8 py-5 text-xs font-bold text-brand-ink/40 uppercase tracking-wider">語言</th>
+                <th className="px-8 py-5 text-xs font-bold text-brand-ink/40 uppercase tracking-wider">統計</th>
+                <th className="px-8 py-5 text-xs font-bold text-brand-ink/40 uppercase tracking-wider text-right">管理操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-brand-ink/5">
+              {loading ? (
+                <tr>
+                  <td colSpan={5} className="py-24 text-center">
+                    <div className="inline-block w-8 h-8 border-4 border-brand-ink/10 border-t-brand-ink rounded-full animate-spin" />
+                  </td>
+                </tr>
+              ) : filteredPosts.length > 0 ? (
+                filteredPosts.map(post => (
+                  <tr key={post.id} className="group hover:bg-brand-ink/[0.02] transition-colors">
+                    <td className="px-8 py-6">
+                      <div className="font-bold mb-1 group-hover:text-brand-accent transition-colors">{post.title}</div>
+                      <div className="text-[10px] text-brand-ink/40 flex items-center gap-1 italic">
+                        {post.authorId === user?.uid ? '原創作者' : `協作者 · 作者: ${post.author}`}
+                      </div>
+                    </td>
+                    <td className="px-8 py-6">
+                      <span className={`px-3 py-1 rounded-full text-[10px] font-bold uppercase ${
+                        post.status === 'published' 
+                          ? 'bg-green-50 text-green-600' 
+                          : 'bg-gray-100 text-gray-500'
+                      }`}>
+                        {post.status === 'published' ? '已發布' : '草稿中'}
+                      </span>
+                    </td>
+                    <td className="px-8 py-6">
+                      <div className="flex items-center gap-2 text-xs font-serif">
+                        <span className="text-brand-ink/40">{post.originalLang}</span>
+                        <ChevronRight className="w-3 h-3 text-brand-ink/20" />
+                        <span className="text-brand-ink">{post.targetLang}</span>
+                      </div>
+                    </td>
+                    <td className="px-8 py-6">
+                      <div className="flex items-center gap-4 text-xs font-bold">
+                        <div className="flex items-center gap-1 text-red-500/60">
+                          <Heart className="w-3 h-3" /> {post.likes || 0}
+                        </div>
+                        <div className="flex items-center gap-1 text-amber-500/60">
+                          <Sparkles className="w-3 h-3" /> {post.tips || 0}
+                        </div>
+                      </div>
+                    </td>
+                    <td className="px-8 py-6 text-right">
+                      <div className="flex justify-end gap-2">
+                        <button 
+                          onClick={() => onEditPost(post.id)}
+                          className="p-2.5 bg-brand-ink/5 hover:bg-brand-ink hover:text-white rounded-xl transition-all"
+                          title="編輯作品"
+                        >
+                          <PenSquare className="w-4 h-4" />
+                        </button>
+                        {post.status === 'published' && (
+                          <button 
+                            onClick={() => onReadPost(post.id)}
+                            className="p-2.5 bg-brand-ink/5 hover:bg-brand-ink hover:text-white rounded-xl transition-all"
+                            title="查看預覽"
+                          >
+                            <ScanEye className="w-4 h-4" />
+                          </button>
+                        )}
+                        <button 
+                          onClick={() => handleDelete(post.id)}
+                          className="p-2.5 bg-red-50 text-red-500 hover:bg-red-500 hover:text-white rounded-xl transition-all"
+                          title="永久刪除"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              ) : (
+                <tr>
+                  <td colSpan={5} className="py-24 text-center">
+                    <div className="max-w-xs mx-auto">
+                      <Layout className="w-12 h-12 text-brand-ink/10 mx-auto mb-4" />
+                      <p className="text-brand-ink/40 italic">尚未有符合條件的作品</p>
+                    </div>
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const Profile = ({ user, onEditPost, onReadPost }: { user: FirebaseUser | null, onEditPost: (id: string) => void, onReadPost: (id: string) => void }) => {
   const [isSignUp, setIsSignUp] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [pseudonyms, setPseudonyms] = useState<string[]>([]);
+  const [newPseudonym, setNewPseudonym] = useState('');
+  const [isSavingPseudonym, setIsSavingPseudonym] = useState(false);
+
+  const fetchProfile = async () => {
+    if (!user) return;
+    try {
+      const userDoc = await getDoc(doc(db, 'users', user.uid));
+      if (userDoc.exists()) {
+        setPseudonyms(userDoc.data().pseudonyms || []);
+      }
+    } catch (e) {
+      console.error("Error fetching profile:", e);
+    }
+  };
+
+  useEffect(() => {
+    fetchProfile();
+  }, [user]);
+
+  const handleAddPseudonym = async () => {
+    if (!user || !newPseudonym.trim()) return;
+    if (pseudonyms.includes(newPseudonym.trim())) {
+      alert('此筆名已存在');
+      return;
+    }
+    if (pseudonyms.length >= 10) {
+      alert('最多只能設定 10 個筆名');
+      return;
+    }
+    
+    setIsSavingPseudonym(true);
+    try {
+      const userRef = doc(db, 'users', user.uid);
+      const updatedPseudonyms = [...pseudonyms, newPseudonym.trim()];
+      
+      const userDoc = await getDoc(userRef);
+      if (userDoc.exists()) {
+        await updateDoc(userRef, { 
+          pseudonyms: updatedPseudonyms,
+          updatedAt: serverTimestamp()
+        });
+      } else {
+        await setDoc(userRef, {
+          displayName: user.displayName,
+          email: user.email,
+          pseudonyms: updatedPseudonyms,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
+      }
+      
+      setPseudonyms(updatedPseudonyms);
+      setNewPseudonym('');
+    } catch (e) {
+      console.error(e);
+      alert('儲存失敗');
+    } finally {
+      setIsSavingPseudonym(false);
+    }
+  };
+
+  const handleRemovePseudonym = async (p: string) => {
+    if (!user) return;
+    if (!window.confirm(`確定要移除筆名「${p}」嗎？`)) return;
+    
+    setIsSavingPseudonym(true);
+    try {
+      const userRef = doc(db, 'users', user.uid);
+      const updatedPseudonyms = pseudonyms.filter(name => name !== p);
+      await updateDoc(userRef, { 
+        pseudonyms: updatedPseudonyms,
+        updatedAt: serverTimestamp()
+      });
+      setPseudonyms(updatedPseudonyms);
+    } catch (e) {
+      console.error(e);
+      alert('移除失敗');
+    } finally {
+      setIsSavingPseudonym(false);
+    }
+  };
 
   const handleAuth = async (e: FormEvent) => {
     e.preventDefault();
@@ -904,13 +1544,15 @@ const Profile = ({ user }: { user: FirebaseUser | null }) => {
   return (
     <div className="max-w-4xl mx-auto px-4 py-12">
       <div className="flex flex-col md:flex-row items-center gap-8 mb-12 p-8 bg-white rounded-3xl border border-brand-ink/5">
-        <img 
-          src={user.photoURL || ''} 
-          alt={user.displayName || ''} 
-          className="w-32 h-32 rounded-full border-4 border-brand-accent/20"
-        />
+        <div className="w-32 h-32 rounded-full border-4 border-brand-accent/20 bg-brand-ink/5 flex items-center justify-center overflow-hidden">
+          {user.photoURL ? (
+            <img src={user.photoURL} alt={user.displayName || ''} className="w-full h-full object-cover" />
+          ) : (
+            <User className="w-12 h-12 text-brand-ink/20" />
+          )}
+        </div>
         <div className="text-center md:text-left flex-1">
-          <h2 className="text-3xl mb-2">{user.displayName}</h2>
+          <h2 className="text-3xl mb-2">{user.displayName || '匿名作家'}</h2>
           <p className="text-brand-ink/40 font-serif mb-6">{user.email}</p>
           <button 
             onClick={logout}
@@ -923,11 +1565,49 @@ const Profile = ({ user }: { user: FirebaseUser | null }) => {
 
       <div className="grid md:grid-cols-2 gap-8">
         <div className="bg-white p-8 rounded-3xl border border-brand-ink/5">
-          <h3 className="text-xl mb-4 italic">我的創作</h3>
-          <p className="text-brand-ink/30 text-sm italic py-12 text-center">尚無公開作品</p>
+          <h3 className="text-xl mb-6 italic flex items-center gap-2">
+            <Heart className="w-5 h-5 text-brand-ink/40" /> 筆名管理
+          </h3>
+          <div className="space-y-4">
+            <div className="flex gap-2">
+              <input 
+                type="text" 
+                value={newPseudonym}
+                onChange={(e) => setNewPseudonym(e.target.value)}
+                placeholder="新增筆名..."
+                className="flex-1 bg-brand-ink/5 border-none rounded-xl px-4 py-2 text-sm focus:ring-2 focus:ring-brand-accent/20"
+              />
+              <button 
+                onClick={handleAddPseudonym}
+                disabled={isSavingPseudonym || !newPseudonym.trim()}
+                className="bg-brand-ink text-white px-4 py-2 rounded-xl text-sm font-bold disabled:opacity-50"
+              >
+                新增
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <div className="px-3 py-1 bg-brand-accent/10 border border-brand-accent/20 text-brand-accent rounded-full text-xs font-bold flex items-center gap-2">
+                {user.displayName} (原名)
+              </div>
+              {pseudonyms.map(p => (
+                <div key={p} className="px-3 py-1 bg-brand-ink/5 border border-brand-ink/10 text-brand-ink/60 rounded-full text-xs font-bold flex items-center gap-2 group">
+                  {p}
+                  <button 
+                    onClick={() => handleRemovePseudonym(p)}
+                    className="opacity-0 group-hover:opacity-100 text-red-500 hover:text-red-700 transition-opacity"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <p className="text-[10px] text-brand-ink/30 italic">發布時可選擇使用的筆名。作品發布後筆名將固定。</p>
+          </div>
         </div>
         <div className="bg-white p-8 rounded-3xl border border-brand-ink/5">
-          <h3 className="text-xl mb-4 italic">已追蹤創作者</h3>
+          <h3 className="text-xl mb-6 italic flex items-center gap-2">
+            <Users className="w-5 h-5 text-brand-ink/40" /> 已追蹤創作者
+          </h3>
           <p className="text-brand-ink/30 text-sm italic py-12 text-center">尚未訂閱任何創作者</p>
         </div>
       </div>
@@ -948,10 +1628,30 @@ export default function App() {
   const [page, setPage] = useState<Page>('explore');
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [selectedPostId, setSelectedPostId] = useState<string | null>(null);
+  const [editingPostId, setEditingPostId] = useState<string | null>(null);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+    const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       setUser(currentUser);
+      if (currentUser) {
+         // Create user profile if it doesn't exist
+         try {
+           const userRef = doc(db, 'users', currentUser.uid);
+           const userSnap = await getDoc(userRef);
+           if (!userSnap.exists()) {
+             await setDoc(userRef, {
+               displayName: currentUser.displayName || '匿名讀者',
+               email: currentUser.email,
+               createdAt: serverTimestamp(),
+               updatedAt: serverTimestamp(),
+               pseudonyms: [],
+               subscribedCreators: []
+             });
+           }
+         } catch (e) {
+           console.error("Error ensuring user profile:", e);
+         }
+      }
     });
     return () => unsubscribe();
   }, []);
@@ -959,6 +1659,11 @@ export default function App() {
   const handleReadPost = (id: string) => {
     setSelectedPostId(id);
     setPage('read');
+  };
+
+  const handleEditPost = (id: string) => {
+    setEditingPostId(id);
+    setPage('write');
   };
 
   return (
@@ -976,11 +1681,12 @@ export default function App() {
             transition={{ duration: 0.2 }}
           >
             {page === 'explore' && <div className="h-full overflow-y-auto custom-scrollbar"><Explore onPostClick={handleReadPost} /></div>}
-            {page === 'write' && (user ? <Writer /> : <div className="h-full overflow-y-auto custom-scrollbar"><Profile user={user} /></div>)}
+            {page === 'write' && (user ? <Writer editId={editingPostId} onFinished={() => { setEditingPostId(null); setPage('manage'); }} /> : <div className="h-full overflow-y-auto custom-scrollbar"><Profile user={user} onEditPost={handleEditPost} onReadPost={handleReadPost} /></div>)}
+            {page === 'manage' && (user ? <div className="h-full overflow-y-auto custom-scrollbar"><ManageWorks onEditPost={handleEditPost} onReadPost={handleReadPost} /></div> : <div className="h-full overflow-y-auto custom-scrollbar"><Profile user={user} onEditPost={handleEditPost} onReadPost={handleReadPost} /></div>)}
             {page === 'read' && <div className="h-full overflow-y-auto custom-scrollbar"><Reader postId={selectedPostId} onBack={() => setPage('explore')} /></div>}
-            {page === 'subscriptions' && (user ? <div className="h-full overflow-y-auto custom-scrollbar"><Placeholder title="我的訂閱" /></div> : <div className="h-full overflow-y-auto custom-scrollbar"><Profile user={user} /></div>)}
+            {page === 'subscriptions' && (user ? <div className="h-full overflow-y-auto custom-scrollbar"><Placeholder title="我的訂閱" /></div> : <div className="h-full overflow-y-auto custom-scrollbar"><Profile user={user} onEditPost={handleEditPost} onReadPost={handleReadPost} /></div>)}
             {page === 'community' && <div className="h-full overflow-y-auto custom-scrollbar"><Placeholder title="語言社群" /></div>}
-            {page === 'profile' && <div className="h-full overflow-y-auto custom-scrollbar"><Profile user={user} /></div>}
+            {page === 'profile' && <div className="h-full overflow-y-auto custom-scrollbar"><Profile user={user} onEditPost={handleEditPost} onReadPost={handleReadPost} /></div>}
           </motion.div>
         </AnimatePresence>
       </main>
